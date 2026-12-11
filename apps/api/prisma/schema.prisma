@@ -1,0 +1,160 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("MIGRATION_DATABASE_URL")
+}
+
+model RawEvent {
+  id          BigInt    @id @default(autoincrement())
+  source      String    @default("bask")
+  eventId     String    @map("event_id")
+  eventType   String    @map("event_type")
+  orderId     String    @map("order_id")
+  occurredAt  DateTime  @map("occurred_at") @db.Timestamptz(6)
+  receivedAt  DateTime  @default(now()) @map("received_at") @db.Timestamptz(6)
+  payload     Json
+  status      String    @default("received")
+  attempts    Int       @default(0)
+  lastError   String?   @map("last_error")
+  processedAt DateTime? @map("processed_at") @db.Timestamptz(6)
+
+  stageEvents OrderStageEvent[]
+
+  @@unique([source, eventId], map: "uq_raw_events_source_event")
+  @@index([status, receivedAt(sort: Desc)], map: "idx_raw_events_status_received")
+  @@map("raw_events")
+}
+
+model Pharmacy {
+  id        String   @id
+  name      String
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  orders      Order[]
+  slaPolicies SlaPolicy[]
+  slaBreaches SlaBreach[]
+
+  @@map("pharmacies")
+}
+
+model PatientPii {
+  patientRef  String   @id @map("patient_ref")
+  emailEnc    String?  @map("email_enc")
+  phoneEnc    String?  @map("phone_enc")
+  fullNameEnc String?  @map("full_name_enc")
+  keyVersion  Int      @default(1) @map("key_version") @db.SmallInt
+  updatedAt   DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  orders Order[]
+
+  @@map("patient_pii")
+}
+
+model Order {
+  id             String    @id
+  patientRef     String    @map("patient_ref")
+  pharmacyId     String?   @map("pharmacy_id")
+  shipState      String?   @map("ship_state") @db.Char(2)
+  currentStage   String    @map("current_stage")
+  currentRank    Int       @map("current_rank") @db.SmallInt
+  terminalStatus String?   @map("terminal_status")
+  terminalAt     DateTime? @map("terminal_at") @db.Timestamptz(6)
+  lastStageAt    DateTime  @map("last_stage_at") @db.Timestamptz(6)
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  patient     PatientPii        @relation(fields: [patientRef], references: [patientRef])
+  pharmacy    Pharmacy?         @relation(fields: [pharmacyId], references: [id])
+  stageEvents OrderStageEvent[]
+  slaBreaches SlaBreach[]
+  sideEffects SideEffectLog[]
+
+  @@index([pharmacyId, currentStage], map: "idx_orders_pharmacy_stage")
+  @@index([shipState, createdAt(sort: Desc)], map: "idx_orders_ship_state_created")
+  @@map("orders")
+}
+
+model OrderStageEvent {
+  orderId    String   @map("order_id")
+  stage      String
+  stageRank  Int      @map("stage_rank") @db.SmallInt
+  occurredAt DateTime @map("occurred_at") @db.Timestamptz(6)
+  rawEventId BigInt   @map("raw_event_id")
+  recordedAt DateTime @default(now()) @map("recorded_at") @db.Timestamptz(6)
+
+  order    Order    @relation(fields: [orderId], references: [id])
+  rawEvent RawEvent @relation(fields: [rawEventId], references: [id])
+
+  @@id([orderId, stage])
+  @@index([stage, occurredAt], map: "idx_stage_events_stage_occurred")
+  @@map("order_stage_events")
+}
+
+model SlaPolicy {
+  id            Int      @id @default(autoincrement())
+  fromStage     String   @map("from_stage")
+  toStage       String   @map("to_stage")
+  pharmacyId    String?  @map("pharmacy_id")
+  targetSeconds Int      @map("target_seconds")
+  updatedAt     DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  pharmacy Pharmacy? @relation(fields: [pharmacyId], references: [id])
+
+  @@unique([fromStage, toStage, pharmacyId], map: "uq_sla_policy")
+  @@map("sla_policies")
+}
+
+model SlaBreach {
+  id            BigInt    @id @default(autoincrement())
+  orderId       String    @map("order_id")
+  fromStage     String    @map("from_stage")
+  toStage       String    @map("to_stage")
+  pharmacyId    String?   @map("pharmacy_id")
+  targetSeconds Int       @map("target_seconds")
+  actualSeconds Int?      @map("actual_seconds")
+  derived       Boolean   @default(false)
+  detectedAt    DateTime  @default(now()) @map("detected_at") @db.Timestamptz(6)
+  resolvedAt    DateTime? @map("resolved_at") @db.Timestamptz(6)
+
+  order    Order     @relation(fields: [orderId], references: [id])
+  pharmacy Pharmacy? @relation(fields: [pharmacyId], references: [id])
+
+  @@unique([orderId, fromStage, toStage], map: "uq_sla_breach")
+  @@index([pharmacyId, detectedAt(sort: Desc)], map: "idx_sla_breaches_pharmacy_detected")
+  @@map("sla_breaches")
+}
+
+model SideEffectLog {
+  orderId   String   @map("order_id")
+  stage     String
+  channel   String
+  status    String   @default("pending")
+  attempts  Int      @default(0)
+  lastError String?  @map("last_error")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  order Order @relation(fields: [orderId], references: [id])
+
+  @@id([orderId, stage, channel])
+  @@map("side_effect_log")
+}
+
+model AuditLog {
+  id       BigInt   @id @default(autoincrement())
+  at       DateTime @default(now()) @db.Timestamptz(6)
+  actor    String
+  action   String
+  resource String
+  metadata Json     @default("{}")
+  prevHash String   @map("prev_hash")
+  hash     String
+
+  @@index([resource, at(sort: Desc)], map: "idx_audit_log_resource")
+  @@map("audit_log")
+}

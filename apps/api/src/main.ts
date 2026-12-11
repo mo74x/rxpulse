@@ -1,0 +1,31 @@
+import { NestFactory } from '@nestjs/core';
+import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
+import helmet from 'helmet';
+import { AppModule } from './app.module';
+import { AppConfigService } from './config/app-config.service';
+
+async function bootstrap() {
+  const app = await NestFactory.create(AppModule, {
+    rawBody: true, // Required for webhook HMAC verification
+  });
+
+  app.use(helmet());
+  app.enableShutdownHooks();
+
+  const swaggerConfig = new DocumentBuilder()
+    .setTitle('Telehealth Order Pipeline')
+    .setDescription('Event-driven telehealth order lifecycle & SLA monitor')
+    .setVersion('1.0.0')
+    .addApiKey({ type: 'apiKey', name: 'x-api-key', in: 'header' }, 'api-key')
+    .build();
+
+  const document = SwaggerModule.createDocument(app, swaggerConfig);
+  SwaggerModule.setup('docs', app, document);
+
+  const config = app.get(AppConfigService);
+  const port = config.get('PORT');
+  await app.listen(port);
+  console.log(`API running on http://localhost:${port} (Swagger: http://localhost:${port}/docs)`);
+}
+
+bootstrap();
