@@ -7,6 +7,7 @@ import { PrismaService } from '../common/prisma/prisma.service';
 import { PhiCryptoService } from '../common/crypto/phi-crypto.service';
 import { StoredWebhookEnvelopeSchema } from '../common/crypto/stored-envelope.schema';
 import { AuditService } from '../audit/audit.service';
+import { PrometheusService } from '../metrics/prometheus.service';
 import {
   deriveOrderState,
   mapWebhookToTransition,
@@ -25,6 +26,7 @@ interface RawEventRow {
   id: bigint;
   source: string;
   event_id: string;
+  event_type: string;
   order_id: string;
   occurred_at: Date;
   payload: unknown;
@@ -53,6 +55,7 @@ export class OrderEventsProcessor extends WorkerHost {
     private readonly slaService: SlaService,
     private readonly phiCrypto: PhiCryptoService,
     private readonly auditService: AuditService,
+    private readonly prom: PrometheusService,
     @InjectQueue(NOTIFICATIONS_QUEUE)
     private readonly notificationsQueue: Queue<NotificationJobData>,
   ) {
@@ -63,12 +66,14 @@ export class OrderEventsProcessor extends WorkerHost {
     const rawEventId = BigInt(job.data.rawEventId);
     const { orderId } = job.data;
 
+    const startNs = process.hrtime.bigint();
+    let eventTypeLabel = 'unknown';
     try {
       const txResult = await this.prisma.$transaction(async (tx) => {
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${orderId}))`;
 
         const rows = await tx.$queryRaw<RawEventRow[]>`
-          SELECT id, source, event_id, order_id, occurred_at, payload, status
+          SELECT id, source, event_id, event_type, order_id, occurred_at, payload, status
           FROM raw_events
           WHERE id = ${rawEventId}
           LIMIT 1
@@ -79,6 +84,7 @@ export class OrderEventsProcessor extends WorkerHost {
         }
 
         const raw = rows[0];
+        eventTypeLabel = raw.event_type;
         if (raw.status === 'processed' || raw.status === 'dead' || raw.status === 'ignored') {
           return { outcome: `noop:${raw.status}`, toEnqueue: [] as NotificationJobData[] };
         }
@@ -292,6 +298,9 @@ export class OrderEventsProcessor extends WorkerHost {
       }
 
       throw err;
+    } finally {
+      const durationSec = Number(process.hrtime.bigint() - startNs) / 1e9;
+      this.prom.eventProcessingDurationSeconds.observe({ event_type: eventTypeLabel }, durationSec);
     }
   }
 
@@ -318,6 +327,7 @@ export class OrderEventsProcessor extends WorkerHost {
     `;
 
     if (isFinal) {
+      this.prom.eventsDeadTotal.inc({ source: job.data.source });
       await this.auditService.record({
         actor: 'system:worker',
         action: 'event.dead',

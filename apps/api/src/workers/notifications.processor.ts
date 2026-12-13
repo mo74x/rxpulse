@@ -6,6 +6,7 @@ import { EmailAdapter } from '../adapters/email.adapter';
 import { SmsAdapter } from '../adapters/sms.adapter';
 import { CrmAdapter } from '../adapters/crm.adapter';
 import { NotificationAdapter } from '../adapters/notification-adapter.interface';
+import { PrometheusService } from '../metrics/prometheus.service';
 import {
   NOTIFICATIONS_QUEUE,
   NotificationChannel,
@@ -32,6 +33,7 @@ export class NotificationsProcessor extends WorkerHost {
 
   constructor(
     private readonly prisma: PrismaService,
+    private readonly prom: PrometheusService,
     emailAdapter: EmailAdapter,
     smsAdapter: SmsAdapter,
     crmAdapter: CrmAdapter,
@@ -92,6 +94,8 @@ export class NotificationsProcessor extends WorkerHost {
       WHERE order_id = ${orderId} AND stage = ${stage} AND channel = ${channel}
     `;
 
+    this.prom.sideEffectTotal.inc({ channel, status: 'sent' });
+
     return { outcome: `sent:${receipt.providerMessageId}` };
   }
 
@@ -118,5 +122,10 @@ export class NotificationsProcessor extends WorkerHost {
       WHERE order_id = ${orderId} AND stage = ${stage} AND channel = ${channel}
         AND status <> 'sent'
     `;
+
+    this.prom.sideEffectTotal.inc({
+      channel,
+      status: isFinal ? 'failed' : 'retrying',
+    });
   }
 }

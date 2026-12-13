@@ -3,6 +3,7 @@ import { ORDER_STAGES, OrderStage, STAGE_RANK } from '@pipeline/contracts';
 import { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { PrismaService } from '../common/prisma/prisma.service';
+import { PrometheusService } from '../metrics/prometheus.service';
 import { StageFact } from '../orders/order-state-machine';
 import { evaluateCompletedSegments, SlaPolicyRule } from './sla-calculator';
 
@@ -38,7 +39,10 @@ interface InFlightBreachCandidate {
 export class SlaService {
   private readonly logger = new Logger(SlaService.name);
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly prom: PrometheusService,
+  ) {}
 
   /**
    * Called inside the OrderEventsProcessor transaction whenever a stage fact lands.
@@ -84,6 +88,12 @@ export class SlaService {
             derived = EXCLUDED.derived,
             resolved_at = now()
         `;
+
+        this.prom.slaBreachesTotal.inc({
+          segment: `${seg.fromStage}->${seg.toStage}`,
+          pharmacy: pharmacyId ?? 'unassigned',
+          mode: 'completed',
+        });
       } else {
         // Resolve any previously opened in-flight breach for this segment
         await tx.$executeRaw`
@@ -172,6 +182,11 @@ export class SlaService {
 
       if (inserted.length > 0) {
         detected += 1;
+        this.prom.slaBreachesTotal.inc({
+          segment: `${c.from_stage}->${c.to_stage}`,
+          pharmacy: c.pharmacy_id ?? 'unassigned',
+          mode: 'in_flight',
+        });
         this.logger.warn(
           `In-flight SLA breach detected: orderId=${c.order_id}, segment=${c.from_stage}->${c.to_stage}, pharmacy=${c.pharmacy_id ?? 'none'}, elapsed=${c.elapsed_seconds}s > target=${c.target_seconds}s`,
         );

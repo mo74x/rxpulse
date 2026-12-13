@@ -5,15 +5,18 @@ import {
   Injectable,
   RawBodyRequest,
   UnauthorizedException,
+  Optional
 } from '@nestjs/common';
 import { createHash, createHmac, timingSafeEqual } from 'crypto';
 import { Request } from 'express';
 import { WebhookSource, WebhookSourceSchema } from '@pipeline/contracts';
 import { AppConfigService } from '../config/app-config.service';
-
+import { PrometheusService } from '../metrics/prometheus.service';
 @Injectable()
 export class WebhookAuthGuard implements CanActivate {
-  constructor(private readonly config: AppConfigService) {}
+  constructor(private readonly config: AppConfigService,
+    @Optional() private readonly prom?: PrometheusService,
+  ) { }
 
   canActivate(context: ExecutionContext): boolean {
     const req = context.switchToHttp().getRequest<RawBodyRequest<Request>>();
@@ -32,10 +35,17 @@ export class WebhookAuthGuard implements CanActivate {
     // Bask uses configured mode (default: shared_secret); carrier always uses hmac_sha256
     const mode = source === 'bask' ? this.config.get('BASK_WEBHOOK_AUTH_MODE') : 'hmac_sha256';
 
-    if (mode === 'shared_secret') {
-      return this.verifySharedSecret(req, secrets);
+    try {
+      if (mode === 'shared_secret') {
+        return this.verifySharedSecret(req, secrets);
+      }
+      return this.verifyHmacSignature(req, secrets);
+    } catch (err) {
+      if (err instanceof UnauthorizedException) {
+        this.prom?.webhookRequestsTotal.inc({ source, result: 'invalid_signature' });
+      }
+      throw err;
     }
-    return this.verifyHmacSignature(req, secrets);
   }
 
   private verifySharedSecret(req: Request, secrets: string[]): boolean {
