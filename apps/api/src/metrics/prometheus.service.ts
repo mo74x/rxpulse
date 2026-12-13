@@ -19,6 +19,7 @@ export class PrometheusService {
   readonly eventsDeadTotal: Counter<'source'>;
   readonly slaBreachesTotal: Counter<'segment' | 'pharmacy' | 'mode'>;
   readonly sideEffectTotal: Counter<'channel' | 'status'>;
+  readonly routingDecisionsTotal: Counter<'pharmacy' | 'outcome'>;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -71,6 +72,13 @@ export class PrometheusService {
       name: 'side_effect_total',
       help: 'Total outbound side-effect notification attempts by channel and status',
       labelNames: ['channel', 'status'],
+      registers: [this.registry],
+    });
+
+    this.routingDecisionsTotal = new Counter({
+      name: 'routing_decisions_total',
+      help: 'Total pharmacy routing decisions by pharmacy and outcome',
+      labelNames: ['pharmacy', 'outcome'],
       registers: [this.registry],
     });
 

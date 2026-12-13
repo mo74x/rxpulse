@@ -79,8 +79,8 @@ describe('Telehealth Order Pipeline — Integration (Testcontainers PG16 + Redis
     process.env.SWEEPER_INTERVAL_MS = '30000';
 
     // 4. Run real Prisma migrations (as pipeline_migrator) + seed (as pipeline_app)
-    execSync('pnpm prisma migrate deploy', { cwd: apiRoot, env: process.env, stdio: 'pipe' });
-    execSync('pnpm prisma db seed', { cwd: apiRoot, env: process.env, stdio: 'pipe' });
+    execSync('pnpm exec prisma migrate deploy', { cwd: apiRoot, env: process.env, stdio: 'pipe' });
+    execSync('pnpm exec prisma db seed', { cwd: apiRoot, env: process.env, stdio: 'pipe' });
 
     // 5. Boot full NestJS application + BullMQ workers
     const { AppModule } = await import('../../src/app.module');

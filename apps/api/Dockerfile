@@ -1,5 +1,5 @@
 # ---- Stage 1: Base ----
-FROM node:20-alpine AS base
+FROM node:22-alpine AS base
 RUN apk add --no-cache openssl libc6-compat
 RUN corepack enable && corepack prepare pnpm@9.12.0 --activate
 WORKDIR /app
@@ -17,22 +17,18 @@ COPY packages/contracts ./packages/contracts
 COPY apps/api ./apps/api
 
 RUN pnpm --filter @pipeline/contracts build
-RUN pnpm --filter @pipeline/api prisma generate
+RUN pnpm --filter @pipeline/api exec prisma generate
 RUN pnpm --filter @pipeline/api build
 
 # Materialize standalone production bundle (resolves workspace:@pipeline/contracts)
 RUN pnpm deploy --filter=@pipeline/api --prod /prod/api
 RUN cp -r /app/apps/api/dist /prod/api/dist
 RUN cp -r /app/apps/api/prisma /prod/api/prisma
-# Copy generated Prisma engine artifacts into the deployed node_modules
-RUN PRISMA_GEN_DIR=$(find /app/node_modules/.pnpm -maxdepth 4 -type d -name ".prisma" | head -n 1) && \
-    TARGET_DIR=$(find /prod/api/node_modules/.pnpm -maxdepth 3 -type d -name "@prisma+client*" | head -n 1)/node_modules && \
-    cp -r "$PRISMA_GEN_DIR" "$TARGET_DIR/"
 
 # ---- Stage 4a: One-shot DB Migrator & Seeder ----
 FROM builder AS migrator
 WORKDIR /app/apps/api
-CMD ["sh", "-c", "pnpm prisma migrate deploy && pnpm prisma db seed"]
+CMD ["sh", "-c", "pnpm exec prisma migrate deploy && pnpm exec prisma db seed"]
 
 # ---- Stage 4b: Minimal Non-Root Production Runtime ----
 FROM base AS runner

@@ -74,6 +74,21 @@ export const EnvSchema = z
     MOCK_EMAIL_FAIL_RATE: z.coerce.number().min(0).max(1).default(0),
     MOCK_SMS_FAIL_RATE: z.coerce.number().min(0).max(1).default(0),
     MOCK_CRM_FAIL_RATE: z.coerce.number().min(0).max(1).default(0),
+
+    ROUTING_HEALTH_WINDOW_HOURS: z.coerce.number().int().min(1).default(24),
+    ROUTING_BREACH_THRESHOLD_PCT: z.coerce.number().min(0).max(100).default(25),
+    ROUTING_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(10).default(3),
+    MOCK_PHARMACY_FAIL_JSON: z
+      .string()
+      .default('{"ph_summit":0.75}')
+      .transform((raw, ctx) => {
+        try {
+          return z.record(z.string(), z.number().min(0).max(1)).parse(JSON.parse(raw));
+        } catch {
+          ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Invalid MOCK_PHARMACY_FAIL_JSON' });
+          return z.NEVER;
+        }
+      }),
   })
   .superRefine((env, ctx) => {
     if (!env.PHI_ENCRYPTION_KEYS_JSON.has(env.PHI_ACTIVE_KEY_VERSION)) {

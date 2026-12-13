@@ -13,6 +13,7 @@ import { WorkersModule } from './workers/workers.module';
 import { EventsModule } from './events/events.module';
 import { SlaModule } from './sla/sla.module';
 import { MetricsModule } from './metrics/metrics.module';
+import { RoutingModule } from './routing/routing.module';
 
 const isApiOnly = process.env.APP_ROLE === 'api';
 @Module({
@@ -34,6 +35,7 @@ const isApiOnly = process.env.APP_ROLE === 'api';
     EventsModule,
     SlaModule,
     MetricsModule,
+    RoutingModule,
   ],
   controllers: [HealthController],
 })

@@ -1,11 +1,11 @@
 generator client {
-  provider = "prisma-client-js"
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  moduleFormat = "cjs"
 }
 
 datasource db {
-  provider  = "postgresql"
-  url       = env("DATABASE_URL")
-  directUrl = env("MIGRATION_DATABASE_URL")
+  provider = "postgresql"
 }
 
 model RawEvent {
@@ -30,14 +30,17 @@ model RawEvent {
 }
 
 model Pharmacy {
-  id        String   @id
-  name      String
-  active    Boolean  @default(true)
-  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  id           String   @id
+  name         String
+  capabilities String[] @default([])
+  active       Boolean  @default(true)
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
-  orders      Order[]
-  slaPolicies SlaPolicy[]
-  slaBreaches SlaBreach[]
+  orders           Order[]
+  slaPolicies      SlaPolicy[]
+  slaBreaches      SlaBreach[]
+  routingRules     RoutingRule[]
+  routingDecisions RoutingDecision[]
 
   @@map("pharmacies")
 }
@@ -73,6 +76,8 @@ model Order {
   stageEvents OrderStageEvent[]
   slaBreaches SlaBreach[]
   sideEffects SideEffectLog[]
+  skus             String[]          @default([])
+  routingDecisions RoutingDecision[]
 
   @@index([pharmacyId, currentStage], map: "idx_orders_pharmacy_stage")
   @@index([shipState, createdAt(sort: Desc)], map: "idx_orders_ship_state_created")
@@ -157,4 +162,40 @@ model AuditLog {
 
   @@index([resource, at(sort: Desc)], map: "idx_audit_log_resource")
   @@map("audit_log")
+}
+
+model RoutingRule {
+  id                 Int      @id @default(autoincrement())
+  name               String
+  priority           Int
+  shipState          String?  @map("ship_state") @db.Char(2)
+  skuPattern         String?  @map("sku_pattern")
+  requiredCapability String?  @map("required_capability")
+  pharmacyId         String   @map("pharmacy_id")
+  active             Boolean  @default(true)
+  createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  pharmacy  Pharmacy          @relation(fields: [pharmacyId], references: [id])
+  decisions RoutingDecision[]
+
+  @@map("routing_rules")
+}
+
+model RoutingDecision {
+  id            BigInt   @id @default(autoincrement())
+  orderId       String   @map("order_id")
+  ruleId        Int?     @map("rule_id")
+  pharmacyId    String   @map("pharmacy_id")
+  attempt       Int      @db.SmallInt
+  outcome       String
+  reason        String
+  breachRatePct Float?   @map("breach_rate_pct")
+  at            DateTime @default(now()) @map("at") @db.Timestamptz(6)
+
+  order    Order        @relation(fields: [orderId], references: [id])
+  rule     RoutingRule? @relation(fields: [ruleId], references: [id])
+  pharmacy Pharmacy     @relation(fields: [pharmacyId], references: [id])
+
+  @@index([orderId, id(sort: Asc)], map: "idx_routing_decisions_order")
+  @@map("routing_decisions")
 }

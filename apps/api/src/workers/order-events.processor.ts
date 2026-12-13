@@ -1,6 +1,7 @@
 import { InjectQueue, OnWorkerEvent, Processor, WorkerHost } from '@nestjs/bullmq';
 import { Logger } from '@nestjs/common';
 import { SlaService } from '../sla/sla.service';
+import { RoutingService } from '../routing/routing.service';
 import { Job, Queue, UnrecoverableError } from 'bullmq';
 import { OrderStage, TerminalStatus, WebhookSource } from '@pipeline/contracts';
 import { PrismaService } from '../common/prisma/prisma.service';
@@ -56,6 +57,7 @@ export class OrderEventsProcessor extends WorkerHost {
     private readonly phiCrypto: PhiCryptoService,
     private readonly auditService: AuditService,
     private readonly prom: PrometheusService,
+    private readonly routingService: RoutingService,
     @InjectQueue(NOTIFICATIONS_QUEUE)
     private readonly notificationsQueue: Queue<NotificationJobData>,
   ) {
@@ -86,7 +88,11 @@ export class OrderEventsProcessor extends WorkerHost {
         const raw = rows[0];
         eventTypeLabel = raw.event_type;
         if (raw.status === 'processed' || raw.status === 'dead' || raw.status === 'ignored') {
-          return { outcome: `noop:${raw.status}`, toEnqueue: [] as NotificationJobData[] };
+          return {
+            outcome: `noop:${raw.status}`,
+            toEnqueue: [] as NotificationJobData[],
+            shouldRoute: false,
+          };
         }
 
         const parsed = StoredWebhookEnvelopeSchema.safeParse(raw.payload);
@@ -147,11 +153,16 @@ export class OrderEventsProcessor extends WorkerHost {
                 last_error = NULL
             WHERE id = ${rawEventId}
           `;
-          return { outcome: 'ignored:order_terminal', toEnqueue: [] as NotificationJobData[] };
+          return {
+            outcome: 'ignored:order_terminal',
+            toEnqueue: [] as NotificationJobData[],
+            shouldRoute: false,
+          };
         }
 
         const pharmacyId = envelope.data.pharmacy_id ?? null;
         const shipState = envelope.data.ship_state ?? null;
+        const skus = envelope.data.items?.map((i) => i.sku) ?? [];
 
         if (!existingOrder) {
           const initStage = transition.kind === 'stage' ? transition.stage : 'ORDERED';
@@ -161,12 +172,12 @@ export class OrderEventsProcessor extends WorkerHost {
 
           await tx.$executeRaw`
             INSERT INTO orders (
-              id, patient_ref, pharmacy_id, ship_state,
+              id, patient_ref, pharmacy_id, ship_state, skus,
               current_stage, current_rank,
               terminal_status, terminal_at, last_stage_at
             )
             VALUES (
-              ${orderId}, ${patientRef}, ${pharmacyId}, ${shipState},
+              ${orderId}, ${patientRef}, ${pharmacyId}, ${shipState}, ${skus}::text[],
               ${initStage}, ${initRank},
               ${initTerminal}, ${initTerminalAt}, ${raw.occurred_at}
             )
@@ -174,6 +185,7 @@ export class OrderEventsProcessor extends WorkerHost {
         }
 
         const toEnqueue: NotificationJobData[] = [];
+        let shouldRoute = false;
 
         if (transition.kind === 'terminal') {
           if (!existingOrder?.terminal_status) {
@@ -183,6 +195,7 @@ export class OrderEventsProcessor extends WorkerHost {
                   terminal_at = ${raw.occurred_at},
                   pharmacy_id = COALESCE(${pharmacyId}, pharmacy_id),
                   ship_state = COALESCE(${shipState}, ship_state),
+                  skus = CASE WHEN cardinality(${skus}::text[]) > 0 THEN ${skus}::text[] ELSE orders.skus END,
                   updated_at = now()
               WHERE id = ${orderId}
             `;
@@ -220,11 +233,14 @@ export class OrderEventsProcessor extends WorkerHost {
                 last_stage_at = ${derived.lastStageAt},
                 pharmacy_id = COALESCE(${pharmacyId}, pharmacy_id),
                 ship_state = COALESCE(${shipState}, ship_state),
+                skus = CASE WHEN cardinality(${skus}::text[]) > 0 THEN ${skus}::text[] ELSE orders.skus END,
                 updated_at = now()
             WHERE id = ${orderId}
           `;
 
           const effectivePharmacyId = pharmacyId ?? existingOrder?.pharmacy_id ?? null;
+          shouldRoute =
+            transition.stage === 'PRESCRIBED' && insertedStage.length > 0 && !effectivePharmacyId;
           await this.slaService.evaluateOnStageRecorded(
             tx,
             orderId,
@@ -266,8 +282,13 @@ export class OrderEventsProcessor extends WorkerHost {
         return {
           outcome: `processed:${transition.kind === 'stage' ? transition.stage : transition.terminalStatus}`,
           toEnqueue,
+          shouldRoute,
         };
       });
+
+      if (txResult.shouldRoute) {
+        await this.routingService.routeOrder(orderId, 'system:worker');
+      }
 
       // Best-effort post-commit enqueue; OutboxSweeperService recovers if Redis is briefly unavailable
       for (const item of txResult.toEnqueue) {

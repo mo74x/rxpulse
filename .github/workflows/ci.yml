@@ -28,7 +28,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: pnpm
 
       - name: Install dependencies
@@ -37,7 +37,7 @@ jobs:
       - name: Build shared contracts and generate Prisma client
         run: |
           pnpm --filter @pipeline/contracts build
-          pnpm --filter @pipeline/api prisma generate
+          pnpm --filter @pipeline/api exec prisma generate
 
       - name: Type-check and build API + Simulator
         run: |

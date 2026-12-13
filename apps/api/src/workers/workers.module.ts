@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { BullModule } from '@nestjs/bullmq';
 import { AdaptersModule } from '../adapters/adapters.module';
 import { SlaModule } from '../sla/sla.module';
+import { RoutingModule } from '../routing/routing.module';
 import { NOTIFICATIONS_QUEUE, ORDER_EVENTS_QUEUE } from './queue.constants';
 import { OrderEventsProcessor } from './order-events.processor';
 import { NotificationsProcessor } from './notifications.processor';
@@ -12,6 +13,7 @@ import { OutboxSweeperService } from './outbox-sweeper.service';
     imports: [
         AdaptersModule,
         SlaModule,
+        RoutingModule,
         BullModule.registerQueue(
             { name: ORDER_EVENTS_QUEUE },
             { name: NOTIFICATIONS_QUEUE },

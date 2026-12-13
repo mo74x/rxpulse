@@ -1,6 +1,6 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { ORDER_STAGES, OrderStage, STAGE_RANK } from '@pipeline/contracts';
-import { Prisma } from '@prisma/client';
+import { Prisma } from '../generated/prisma/client';
 import { z } from 'zod';
 import { PrismaService } from '../common/prisma/prisma.service';
 import { PrometheusService } from '../metrics/prometheus.service';
