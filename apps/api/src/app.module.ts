@@ -8,6 +8,8 @@ import { WebhooksModule } from './webhooks/webhooks.module';
 import { OrdersModule } from './orders/orders.module';
 import { WorkersModule } from './workers/workers.module';
 import { EventsModule } from './events/events.module';
+import { SlaModule } from './sla/sla.module';
+import { MetricsModule } from './metrics/metrics.module';
 
 @Module({
   imports: [
@@ -23,6 +25,8 @@ import { EventsModule } from './events/events.module';
     OrdersModule,
     WorkersModule,
     EventsModule,
+    SlaModule,
+    MetricsModule
   ],
   controllers: [HealthController],
 })

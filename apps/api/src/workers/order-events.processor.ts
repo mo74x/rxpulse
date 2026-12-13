@@ -1,5 +1,6 @@
 import { InjectQueue, OnWorkerEvent, Processor, WorkerHost } from '@nestjs/bullmq';
 import { Logger } from '@nestjs/common';
+import { SlaService } from '../sla/sla.service';
 import { Job, Queue, UnrecoverableError } from 'bullmq';
 import {
   OrderStage,
@@ -34,6 +35,7 @@ interface RawEventRow {
 
 interface OrderRow {
   id: string;
+  pharmacy_id: string | null;
   terminal_status: TerminalStatus | null;
   terminal_at: Date | null;
 }
@@ -50,6 +52,7 @@ export class OrderEventsProcessor extends WorkerHost {
 
   constructor(
     private readonly prisma: PrismaService,
+    private readonly slaService: SlaService,
     @InjectQueue(NOTIFICATIONS_QUEUE)
     private readonly notificationsQueue: Queue<NotificationJobData>,
   ) {
@@ -96,7 +99,7 @@ export class OrderEventsProcessor extends WorkerHost {
         `;
 
         const existingOrders = await tx.$queryRaw<OrderRow[]>`
-          SELECT id, terminal_status, terminal_at
+          SELECT id, pharmacy_id, terminal_status, terminal_at
           FROM orders
           WHERE id = ${orderId}
           LIMIT 1
@@ -188,6 +191,19 @@ export class OrderEventsProcessor extends WorkerHost {
                 updated_at = now()
             WHERE id = ${orderId}
           `;
+
+          const effectivePharmacyId = pharmacyId ?? existingOrder?.pharmacy_id ?? null;
+          await this.slaService.evaluateOnStageRecorded(
+            tx,
+            orderId,
+            transition.stage,
+            effectivePharmacyId,
+            allFacts.map((f) => ({
+              stage: f.stage,
+              stageRank: f.stage_rank,
+              occurredAt: f.occurred_at,
+            })),
+          );
 
           if (insertedStage.length > 0) {
             const channels = STAGE_NOTIFICATION_CHANNELS[transition.stage];
