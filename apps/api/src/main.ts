@@ -3,11 +3,16 @@ import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import helmet from 'helmet';
 import { AppModule } from './app.module';
 import { AppConfigService } from './config/app-config.service';
+import { RedactingLoggerService } from './common/logger/redacting-logger.service';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule, {
-    rawBody: true, // Required for webhook HMAC verification
+    rawBody: true,
+    bufferLogs: true,
   });
+
+  const logger = app.get(RedactingLoggerService);
+  app.useLogger(logger);
 
   app.use(helmet());
   app.enableShutdownHooks();
@@ -25,7 +30,7 @@ async function bootstrap() {
   const config = app.get(AppConfigService);
   const port = config.get('PORT');
   await app.listen(port);
-  console.log(`API running on http://localhost:${port} (Swagger: http://localhost:${port}/docs)`);
+  logger.log(`API running on http://localhost:${port} (Swagger: http://localhost:${port}/docs)`, 'Bootstrap');
 }
 
 bootstrap();

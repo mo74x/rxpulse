@@ -3,6 +3,8 @@ import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
 import { WebhookEnvelopeSchema, WebhookSource } from '@pipeline/contracts';
 import { PrismaService } from '../common/prisma/prisma.service';
+import { PhiCryptoService } from '../common/crypto/phi-crypto.service';
+import { AuditService } from '../audit/audit.service';
 import { ORDER_EVENTS_QUEUE, OrderEventJobData } from '../workers/queue.constants';
 import { resolveEventId } from './resolve-event-id';
 
@@ -18,6 +20,8 @@ export class WebhookIngestService {
 
   constructor(
     private readonly prisma: PrismaService,
+    private readonly phiCrypto: PhiCryptoService,
+    private readonly auditService: AuditService,
     @InjectQueue(ORDER_EVENTS_QUEUE)
     private readonly orderEventsQueue: Queue<OrderEventJobData>,
   ) {}
@@ -29,7 +33,6 @@ export class WebhookIngestService {
   ): Promise<IngestResult> {
     const parsed = WebhookEnvelopeSchema.safeParse(body);
     if (!parsed.success) {
-      // Log only field paths/codes (never raw payload values that may contain PHI)
       const issues = parsed.error.issues.map((i) => `${i.path.join('.')}:${i.code}`).join(', ');
       this.logger.warn(`Rejected invalid webhook payload (${source}): ${issues}`);
       throw new BadRequestException({ message: 'Invalid webhook payload', issues: parsed.error.issues });
@@ -39,7 +42,9 @@ export class WebhookIngestService {
     const eventId = resolveEventId(source, headers, payload);
     const orderId = payload.data.id;
 
-    // Persist raw event as the idempotency barrier
+    // Encrypt direct patient identifiers BEFORE writing to PostgreSQL
+    const encryptedPayload = this.phiCrypto.encryptEnvelopePhi(payload);
+
     const inserted = await this.prisma.$queryRaw<Array<{ id: bigint; status: string }>>`
       INSERT INTO raw_events (source, event_id, event_type, order_id, occurred_at, payload, status)
       VALUES (
@@ -48,7 +53,7 @@ export class WebhookIngestService {
         ${payload.event},
         ${orderId},
         ${payload.occurred_at}::timestamptz,
-        ${JSON.stringify(payload)}::jsonb,
+        ${JSON.stringify(encryptedPayload)}::jsonb,
         'received'
       )
       ON CONFLICT (source, event_id) DO NOTHING
@@ -61,7 +66,6 @@ export class WebhookIngestService {
     if (inserted.length > 0) {
       rawEventId = inserted[0].id;
     } else {
-      // Conflict path: check if a previous attempt crashed before enqueuing
       const existing = await this.prisma.$queryRaw<Array<{ id: bigint; status: string }>>`
         SELECT id, status
         FROM raw_events
@@ -72,18 +76,14 @@ export class WebhookIngestService {
       if (existing.length === 0) {
         throw new Error(`Conflict on (${source}, ${eventId}) but row not found`);
       }
-
       if (existing[0].status !== 'received') {
-        // Already processing, processed, dead, or ignored -> safe no-op
         return { received: true, duplicate: true, eventId };
       }
 
-      // Row is still 'received' -> re-enqueue to recover from a prior Redis/enqueue failure
       rawEventId = existing[0].id;
       isDuplicate = true;
     }
 
-    // Enqueue into BullMQ (jobId must not contain ':' in BullMQ)
     const jobId = `${source}_${eventId}`;
     await this.orderEventsQueue.add(
       'process-order-event',
@@ -101,6 +101,15 @@ export class WebhookIngestService {
         removeOnFail: false,
       },
     );
+
+    if (!isDuplicate) {
+      await this.auditService.record({
+        actor: `webhook:${source}`,
+        action: 'event.received',
+        resource: `order:${orderId}`,
+        metadata: { eventId, eventType: payload.event, rawEventId: rawEventId.toString() },
+      });
+    }
 
     return { received: true, duplicate: isDuplicate, eventId };
   }

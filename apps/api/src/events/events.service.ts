@@ -3,12 +3,14 @@ import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
 import { WebhookSource } from '@pipeline/contracts';
 import { PrismaService } from '../common/prisma/prisma.service';
+import { AuditService } from '../audit/audit.service';
 import { ORDER_EVENTS_QUEUE, OrderEventJobData } from '../workers/queue.constants';
 
 @Injectable()
 export class EventsService {
   constructor(
     private readonly prisma: PrismaService,
+    private readonly auditService: AuditService,
     @InjectQueue(ORDER_EVENTS_QUEUE)
     private readonly orderEventsQueue: Queue<OrderEventJobData>,
   ) {}
@@ -41,7 +43,7 @@ export class EventsService {
     };
   }
 
-  async replayOne(rawEventIdStr: string) {
+  async replayOne(rawEventIdStr: string, actor = 'api:admin') {
     let rawEventId: bigint;
     try {
       rawEventId = BigInt(rawEventIdStr);
@@ -86,10 +88,17 @@ export class EventsService {
       },
     );
 
+    await this.auditService.record({
+      actor,
+      action: 'event.replayed',
+      resource: `order:${row.orderId}`,
+      metadata: { rawEventId: row.id.toString(), eventId: row.eventId },
+    });
+
     return { replayed: true, rawEventId: row.id.toString(), eventId: row.eventId };
   }
 
-  async replayDead(limit = 50) {
+  async replayDead(limit = 50, actor = 'api:admin') {
     const take = Math.min(Math.max(limit, 1), 500);
     const deadRows = await this.prisma.rawEvent.findMany({
       where: { status: 'dead' },
@@ -100,7 +109,7 @@ export class EventsService {
 
     const replayedIds: string[] = [];
     for (const row of deadRows) {
-      await this.replayOne(row.id.toString());
+      await this.replayOne(row.id.toString(), actor);
       replayedIds.push(row.id.toString());
     }
 

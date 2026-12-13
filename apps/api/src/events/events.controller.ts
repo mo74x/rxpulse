@@ -1,5 +1,6 @@
-import { Body, Controller, Get, HttpCode, Param, Post, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { ApiHeader, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
+import { Request } from 'express';
 import { ApiKeyGuard } from '../common/guards/api-key.guard';
 import { RequireScopes } from '../common/guards/require-scopes.decorator';
 import { EventsService } from './events.service';
@@ -24,15 +25,15 @@ export class EventsController {
   @HttpCode(200)
   @RequireScopes('admin:replay')
   @ApiOperation({ summary: 'Bulk replay dead-letter events' })
-  async replayDead(@Body() body?: { limit?: number }) {
-    return this.eventsService.replayDead(body?.limit ?? 50);
+  async replayDead(@Body() body?: { limit?: number }, @Req() req?: Request & { actor?: string }) {
+    return this.eventsService.replayDead(body?.limit ?? 50, req?.actor ?? 'api:admin');
   }
 
   @Post(':id/replay')
   @HttpCode(200)
   @RequireScopes('admin:replay')
   @ApiOperation({ summary: 'Replay a single raw_event by numeric ID' })
-  async replayOne(@Param('id') id: string) {
-    return this.eventsService.replayOne(id);
+  async replayOne(@Param('id') id: string, @Req() req?: Request & { actor?: string }) {
+    return this.eventsService.replayOne(id, req?.actor ?? 'api:admin');
   }
 }

@@ -2,13 +2,11 @@ import { InjectQueue, OnWorkerEvent, Processor, WorkerHost } from '@nestjs/bullm
 import { Logger } from '@nestjs/common';
 import { SlaService } from '../sla/sla.service';
 import { Job, Queue, UnrecoverableError } from 'bullmq';
-import {
-  OrderStage,
-  TerminalStatus,
-  WebhookEnvelopeSchema,
-  WebhookSource,
-} from '@pipeline/contracts';
+import { OrderStage, TerminalStatus, WebhookSource } from '@pipeline/contracts';
 import { PrismaService } from '../common/prisma/prisma.service';
+import { PhiCryptoService } from '../common/crypto/phi-crypto.service';
+import { StoredWebhookEnvelopeSchema } from '../common/crypto/stored-envelope.schema';
+import { AuditService } from '../audit/audit.service';
 import {
   deriveOrderState,
   mapWebhookToTransition,
@@ -53,6 +51,8 @@ export class OrderEventsProcessor extends WorkerHost {
   constructor(
     private readonly prisma: PrismaService,
     private readonly slaService: SlaService,
+    private readonly phiCrypto: PhiCryptoService,
+    private readonly auditService: AuditService,
     @InjectQueue(NOTIFICATIONS_QUEUE)
     private readonly notificationsQueue: Queue<NotificationJobData>,
   ) {
@@ -83,7 +83,7 @@ export class OrderEventsProcessor extends WorkerHost {
           return { outcome: `noop:${raw.status}`, toEnqueue: [] as NotificationJobData[] };
         }
 
-        const parsed = WebhookEnvelopeSchema.safeParse(raw.payload);
+        const parsed = StoredWebhookEnvelopeSchema.safeParse(raw.payload);
         if (!parsed.success) {
           throw new UnrecoverableError(`Invalid stored payload for raw_event ${raw.id.toString()}`);
         }
@@ -91,12 +91,38 @@ export class OrderEventsProcessor extends WorkerHost {
         const envelope = parsed.data;
         const transition = mapWebhookToTransition(raw.source as WebhookSource, envelope);
 
-        const patientRef = envelope.data.patient.id;
+        // Persist encrypted PHI into patient_pii (handles already-encrypted payloads + legacy rows)
+        const patient = envelope.data.patient;
+        const emailEnc = patient.email
+          ? PhiCryptoService.isEncrypted(patient.email)
+            ? patient.email
+            : this.phiCrypto.encrypt(patient.email)
+          : null;
+        const phoneEnc = patient.phone
+          ? PhiCryptoService.isEncrypted(patient.phone)
+            ? patient.phone
+            : this.phiCrypto.encrypt(patient.phone)
+          : null;
+        const fullNameEnc = patient.full_name
+          ? PhiCryptoService.isEncrypted(patient.full_name)
+            ? patient.full_name
+            : this.phiCrypto.encrypt(patient.full_name)
+          : null;
+        const keyVersion = this.phiCrypto.getActiveKeyVersion();
+
         await tx.$executeRaw`
-          INSERT INTO patient_pii (patient_ref)
-          VALUES (${patientRef})
-          ON CONFLICT (patient_ref) DO NOTHING
+          INSERT INTO patient_pii (patient_ref, email_enc, phone_enc, full_name_enc, key_version)
+          VALUES (${patient.id}, ${emailEnc}, ${phoneEnc}, ${fullNameEnc}, ${keyVersion})
+          ON CONFLICT (patient_ref)
+          DO UPDATE SET
+            email_enc = COALESCE(EXCLUDED.email_enc, patient_pii.email_enc),
+            phone_enc = COALESCE(EXCLUDED.phone_enc, patient_pii.phone_enc),
+            full_name_enc = COALESCE(EXCLUDED.full_name_enc, patient_pii.full_name_enc),
+            key_version = EXCLUDED.key_version,
+            updated_at = now()
         `;
+
+        const patientRef = patient.id;
 
         const existingOrders = await tx.$queryRaw<OrderRow[]>`
           SELECT id, pharmacy_id, terminal_status, terminal_at
@@ -290,5 +316,18 @@ export class OrderEventsProcessor extends WorkerHost {
           last_error = ${err.message.slice(0, 1000)}
       WHERE id = ${rawEventId}
     `;
+
+    if (isFinal) {
+      await this.auditService.record({
+        actor: 'system:worker',
+        action: 'event.dead',
+        resource: `order:${job.data.orderId}`,
+        metadata: {
+          rawEventId: job.data.rawEventId,
+          eventId: job.data.eventId,
+          attempts: job.attemptsMade,
+        },
+      });
+    }
   }
 }

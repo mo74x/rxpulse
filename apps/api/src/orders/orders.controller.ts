@@ -1,8 +1,10 @@
-import { Controller, Get, NotFoundException, Param, Query, UseGuards } from '@nestjs/common';
+import { Controller, Get, NotFoundException, Param, Query, Req, UseGuards } from '@nestjs/common';
 import { ApiHeader, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
+import { Request } from 'express';
 import { PrismaService } from '../common/prisma/prisma.service';
 import { ApiKeyGuard } from '../common/guards/api-key.guard';
 import { RequireScopes } from '../common/guards/require-scopes.decorator';
+import { AuditService } from '../audit/audit.service';
 
 interface StuckOrderRow {
   order_id: string;
@@ -22,7 +24,10 @@ interface StuckOrderRow {
 @UseGuards(ApiKeyGuard)
 @Controller('orders')
 export class OrdersController {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly auditService: AuditService,
+  ) {}
 
   @Get()
   @RequireScopes('read:orders')
@@ -111,7 +116,7 @@ export class OrdersController {
   @Get(':id')
   @RequireScopes('read:orders')
   @ApiOperation({ summary: 'Get order detail with chronological stage timeline (PHI masked)' })
-  async getOrder(@Param('id') id: string) {
+  async getOrder(@Param('id') id: string, @Req() req: Request & { actor?: string }) {
     const order = await this.prisma.order.findUnique({
       where: { id },
       include: {
@@ -124,6 +129,13 @@ export class OrdersController {
     if (!order) {
       throw new NotFoundException(`Order ${id} not found`);
     }
+
+    await this.auditService.record({
+      actor: req.actor ?? 'api:unknown',
+      action: 'order.read',
+      resource: `order:${order.id}`,
+      metadata: { patientRef: order.patientRef },
+    });
 
     return {
       ...order,
