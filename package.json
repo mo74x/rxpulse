@@ -7,6 +7,7 @@
     "db:migrate": "pnpm --filter @pipeline/api exec prisma migrate deploy",
     "db:generate": "pnpm --filter @pipeline/api exec prisma generate",
     "db:seed": "pnpm --filter @pipeline/api exec prisma db seed",
-    "test:unit": "pnpm --filter @pipeline/api test"
+    "test:unit": "pnpm --filter @pipeline/api test",
+    "simulate": "pnpm --filter @pipeline/simulator simulate"
   }
 }
