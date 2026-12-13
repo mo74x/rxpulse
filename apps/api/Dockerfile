@@ -1,7 +1,7 @@
 # ---- Stage 1: Base ----
 FROM node:22-alpine AS base
 RUN apk add --no-cache openssl libc6-compat
-RUN corepack enable && corepack prepare pnpm@9.12.0 --activate
+RUN corepack enable && corepack prepare pnpm@11.24.0 --activate
 WORKDIR /app
 
 # ---- Stage 2: Install workspace dependencies ----

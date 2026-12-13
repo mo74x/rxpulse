@@ -23,7 +23,7 @@ jobs:
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
         with:
-          version: 9.12.0
+          version: 11.24.0
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -39,10 +39,11 @@ jobs:
           pnpm --filter @pipeline/contracts build
           pnpm --filter @pipeline/api exec prisma generate
 
-      - name: Type-check and build API + Simulator
-        run: |
-          pnpm build
-          pnpm --filter @pipeline/simulator exec tsc --noEmit
+      - name: Type-check and lint all workspaces
+        run: pnpm lint
+
+      - name: Build API
+        run: pnpm build
 
       - name: Run unit and property-based tests
         run: pnpm test:unit

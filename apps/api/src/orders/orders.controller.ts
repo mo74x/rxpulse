@@ -37,12 +37,18 @@ export class OrdersController {
   @ApiQuery({ name: 'state', required: false })
   @ApiQuery({ name: 'stuck', required: false, example: 'true' })
   @ApiQuery({ name: 'limit', required: false })
+  @ApiQuery({
+    name: 'cursor',
+    required: false,
+    description: 'Order ID cursor for pagination (nextCursor from previous page)',
+  })
   async listOrders(
     @Query('stage') stage?: string,
     @Query('pharmacy') pharmacyId?: string,
     @Query('state') shipState?: string,
     @Query('stuck') stuck?: string,
     @Query('limit') limitRaw?: string,
+    @Query('cursor') cursor?: string,
   ) {
     const take = Math.min(Math.max(Number(limitRaw) || 25, 1), 100);
     if (stuck === 'true') {
@@ -55,11 +61,16 @@ export class OrdersController {
         ...(pharmacyId ? { pharmacyId } : {}),
         ...(shipState ? { shipState: shipState.toUpperCase() } : {}),
       },
-      orderBy: { createdAt: 'desc' },
-      take,
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+      take: take + 1,
     });
 
-    return { count: orders.length, items: orders };
+    const hasMore = orders.length > take;
+    const items = hasMore ? orders.slice(0, take) : orders;
+    const nextCursor = hasMore ? items[items.length - 1].id : null;
+
+    return { count: items.length, items, nextCursor };
   }
 
   @Get('stuck')

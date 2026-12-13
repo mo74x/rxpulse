@@ -3,6 +3,7 @@
   "private": true,
   "scripts": {
     "build": "pnpm --filter @pipeline/contracts build && pnpm --filter @pipeline/api build",
+    "lint": "pnpm --filter @pipeline/contracts exec tsc --noEmit && pnpm --filter @pipeline/api exec tsc --noEmit && pnpm --filter @pipeline/simulator exec tsc --noEmit",
     "dev": "pnpm --filter @pipeline/api start:dev",
     "db:migrate": "pnpm --filter @pipeline/api exec prisma migrate deploy",
     "db:generate": "pnpm --filter @pipeline/api exec prisma generate",
