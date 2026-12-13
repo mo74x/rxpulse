@@ -6,6 +6,19 @@ import { AppConfigService } from './config/app-config.service';
 import { RedactingLoggerService } from './common/logger/redacting-logger.service';
 
 async function bootstrap() {
+  const role = process.env.APP_ROLE ?? 'all';
+
+  if (role === 'worker') {
+    const workerApp = await NestFactory.createApplicationContext(AppModule, {
+      bufferLogs: true,
+    });
+    const logger = workerApp.get(RedactingLoggerService);
+    workerApp.useLogger(logger);
+    workerApp.enableShutdownHooks();
+    logger.log('BullMQ worker process started (APP_ROLE=worker)', 'Bootstrap');
+    return;
+  }
+
   const app = await NestFactory.create(AppModule, {
     rawBody: true,
     bufferLogs: true,
@@ -30,7 +43,10 @@ async function bootstrap() {
   const config = app.get(AppConfigService);
   const port = config.get('PORT');
   await app.listen(port);
-  logger.log(`API running on http://localhost:${port} (Swagger: http://localhost:${port}/docs)`, 'Bootstrap');
+  logger.log(
+    `API running on http://localhost:${port} (APP_ROLE=${role}, Swagger: http://localhost:${port}/docs)`,
+    'Bootstrap',
+  );
 }
 
-bootstrap();
+bootstrap();  

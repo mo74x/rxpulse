@@ -5,6 +5,7 @@ import { SlaController } from './sla.controller';
 import { SlaScannerProcessor } from './sla-scanner.processor';
 import { SlaService } from './sla.service';
 
+const isApiOnly = process.env.APP_ROLE === 'api';
 @Module({
   imports: [
     BullModule.registerQueue({
@@ -12,7 +13,6 @@ import { SlaService } from './sla.service';
     }),
   ],
   controllers: [SlaController],
-  providers: [SlaService, SlaScannerProcessor],
-  exports: [SlaService],
+  providers: [SlaService, ...(isApiOnly ? [] : [SlaScannerProcessor])], exports: [SlaService],
 })
-export class SlaModule {}
+export class SlaModule { }

@@ -1,3 +1,26 @@
+x-app-env: &app-env
+  NODE_ENV: production
+  LOG_LEVEL: ${LOG_LEVEL:-info}
+  DATABASE_URL: postgresql://pipeline_app:app_dev_password@postgres:5432/telehealth_pipeline?schema=public&connection_limit=20
+  MIGRATION_DATABASE_URL: postgresql://pipeline_migrator:migrator_dev_password@postgres:5432/telehealth_pipeline?schema=public
+  REDIS_HOST: redis
+  REDIS_PORT: "6379"
+  REDIS_PASSWORD: ${REDIS_PASSWORD:-redis_dev_only}
+  BASK_WEBHOOK_AUTH_MODE: ${BASK_WEBHOOK_AUTH_MODE:-shared_secret}
+  BASK_WEBHOOK_SECRETS: ${BASK_WEBHOOK_SECRETS:-bask_sec_current_dev_value,bask_sec_previous_dev_value}
+  CARRIER_WEBHOOK_SECRETS: ${CARRIER_WEBHOOK_SECRETS:-carrier_sec_current_dev_value}
+  WEBHOOK_TIMESTAMP_TOLERANCE_SEC: ${WEBHOOK_TIMESTAMP_TOLERANCE_SEC:-300}
+  API_KEYS_JSON: ${API_KEYS_JSON:-{"dev_read_key":["read:orders","read:metrics"],"dev_admin_key":["read:orders","read:metrics","admin:replay","admin:sla","admin:audit"]}}
+  PHI_ACTIVE_KEY_VERSION: ${PHI_ACTIVE_KEY_VERSION:-1}
+  PHI_ENCRYPTION_KEYS_JSON: ${PHI_ENCRYPTION_KEYS_JSON:-{"1":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}}
+  EVENT_WORKER_CONCURRENCY: ${EVENT_WORKER_CONCURRENCY:-10}
+  NOTIFICATION_WORKER_CONCURRENCY: ${NOTIFICATION_WORKER_CONCURRENCY:-10}
+  SLA_SCAN_INTERVAL_MS: ${SLA_SCAN_INTERVAL_MS:-60000}
+  SWEEPER_INTERVAL_MS: ${SWEEPER_INTERVAL_MS:-30000}
+  MOCK_EMAIL_FAIL_RATE: ${MOCK_EMAIL_FAIL_RATE:-0.0}
+  MOCK_SMS_FAIL_RATE: ${MOCK_SMS_FAIL_RATE:-0.0}
+  MOCK_CRM_FAIL_RATE: ${MOCK_CRM_FAIL_RATE:-0.0}
+
 services:
   postgres:
     image: postgres:16-alpine
@@ -28,16 +51,73 @@ services:
       --appendfsync everysec
       --maxmemory 512mb
       --maxmemory-policy noeviction
-      --requirepass redis_dev_only
+      --requirepass ${REDIS_PASSWORD:-redis_dev_only}
     ports:
       - "6379:6379"
     volumes:
       - redis_data:/data
     healthcheck:
-      test: ["CMD", "redis-cli", "-a", "redis_dev_only", "ping"]
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD:-redis_dev_only}", "ping"]
       interval: 5s
       timeout: 3s
       retries: 10
+
+  migrate:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+      target: migrator
+    container_name: pipeline-migrate
+    environment:
+      <<: *app-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+      target: runner
+    container_name: pipeline-api
+    restart: unless-stopped
+    environment:
+      <<: *app-env
+      APP_ROLE: api
+      PORT: "3000"
+    ports:
+      - "3000:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/ready || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  worker:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+      target: runner
+    container_name: pipeline-worker
+    restart: unless-stopped
+    environment:
+      <<: *app-env
+      APP_ROLE: worker
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
 
   prometheus:
     image: prom/prometheus:v2.55.0
@@ -51,8 +131,9 @@ services:
     command:
       - "--config.file=/etc/prometheus/prometheus.yml"
       - "--storage.tsdb.retention.time=7d"
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+    depends_on:
+      api:
+        condition: service_healthy
 
   grafana:
     image: grafana/grafana:11.3.0
@@ -61,8 +142,8 @@ services:
     ports:
       - "3001:3000"
     environment:
-      GF_SECURITY_ADMIN_USER: admin
-      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-admin}
       GF_USERS_ALLOW_SIGN_UP: "false"
     volumes:
       - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro

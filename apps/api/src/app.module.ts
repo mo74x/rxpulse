@@ -14,6 +14,7 @@ import { EventsModule } from './events/events.module';
 import { SlaModule } from './sla/sla.module';
 import { MetricsModule } from './metrics/metrics.module';
 
+const isApiOnly = process.env.APP_ROLE === 'api';
 @Module({
   imports: [
     AppConfigModule,
@@ -29,11 +30,11 @@ import { MetricsModule } from './metrics/metrics.module';
     }),
     WebhooksModule,
     OrdersModule,
-    WorkersModule,
+    ...(isApiOnly ? [] : [WorkersModule]),
     EventsModule,
     SlaModule,
     MetricsModule,
   ],
   controllers: [HealthController],
 })
-export class AppModule {}
+export class AppModule { }
