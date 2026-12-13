@@ -1,6 +1,6 @@
-import { OnWorkerEvent, Processor, WorkerHost } from '@nestjs/bullmq';
+import { InjectQueue, OnWorkerEvent, Processor, WorkerHost } from '@nestjs/bullmq';
 import { Logger } from '@nestjs/common';
-import { Job, UnrecoverableError } from 'bullmq';
+import { Job, Queue, UnrecoverableError } from 'bullmq';
 import {
   OrderStage,
   TerminalStatus,
@@ -14,7 +14,13 @@ import {
   STAGE_NOTIFICATION_CHANNELS,
   UnknownEventMappingError,
 } from '../orders/order-state-machine';
-import { ORDER_EVENTS_QUEUE, OrderEventJobData } from './queue.constants';
+import {
+  NOTIFICATIONS_QUEUE,
+  NotificationChannel,
+  NotificationJobData,
+  ORDER_EVENTS_QUEUE,
+  OrderEventJobData,
+} from './queue.constants';
 
 interface RawEventRow {
   id: bigint;
@@ -42,7 +48,11 @@ interface StageEventRow {
 export class OrderEventsProcessor extends WorkerHost {
   private readonly logger = new Logger(OrderEventsProcessor.name);
 
-  constructor(private readonly prisma: PrismaService) {
+  constructor(
+    private readonly prisma: PrismaService,
+    @InjectQueue(NOTIFICATIONS_QUEUE)
+    private readonly notificationsQueue: Queue<NotificationJobData>,
+  ) {
     super();
   }
 
@@ -51,11 +61,9 @@ export class OrderEventsProcessor extends WorkerHost {
     const { orderId } = job.data;
 
     try {
-      const outcome = await this.prisma.$transaction(async (tx) => {
-        // 1. Serialize all concurrent updates for this specific order_id
+      const txResult = await this.prisma.$transaction(async (tx) => {
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${orderId}))`;
 
-        // 2. Load raw event
         const rows = await tx.$queryRaw<RawEventRow[]>`
           SELECT id, source, event_id, order_id, occurred_at, payload, status
           FROM raw_events
@@ -69,10 +77,9 @@ export class OrderEventsProcessor extends WorkerHost {
 
         const raw = rows[0];
         if (raw.status === 'processed' || raw.status === 'dead' || raw.status === 'ignored') {
-          return `noop:${raw.status}`;
+          return { outcome: `noop:${raw.status}`, toEnqueue: [] as NotificationJobData[] };
         }
 
-        // 3. Validate payload and map to internal stage or terminal outcome
         const parsed = WebhookEnvelopeSchema.safeParse(raw.payload);
         if (!parsed.success) {
           throw new UnrecoverableError(`Invalid stored payload for raw_event ${raw.id.toString()}`);
@@ -81,7 +88,6 @@ export class OrderEventsProcessor extends WorkerHost {
         const envelope = parsed.data;
         const transition = mapWebhookToTransition(raw.source as WebhookSource, envelope);
 
-        // 4. Ensure pseudonymous patient_pii record exists (Phase 5 adds AES-256-GCM encryption)
         const patientRef = envelope.data.patient.id;
         await tx.$executeRaw`
           INSERT INTO patient_pii (patient_ref)
@@ -89,7 +95,6 @@ export class OrderEventsProcessor extends WorkerHost {
           ON CONFLICT (patient_ref) DO NOTHING
         `;
 
-        // 5. Load existing order if present
         const existingOrders = await tx.$queryRaw<OrderRow[]>`
           SELECT id, terminal_status, terminal_at
           FROM orders
@@ -98,7 +103,6 @@ export class OrderEventsProcessor extends WorkerHost {
         `;
         const existingOrder = existingOrders[0] ?? null;
 
-        // 6. Terminal-order guard: non-terminal events on an already-terminal order are ignored
         if (existingOrder?.terminal_status && transition.kind === 'stage') {
           await tx.$executeRaw`
             UPDATE raw_events
@@ -108,13 +112,12 @@ export class OrderEventsProcessor extends WorkerHost {
                 last_error = NULL
             WHERE id = ${rawEventId}
           `;
-          return 'ignored:order_terminal';
+          return { outcome: 'ignored:order_terminal', toEnqueue: [] as NotificationJobData[] };
         }
 
         const pharmacyId = envelope.data.pharmacy_id ?? null;
         const shipState = envelope.data.ship_state ?? null;
 
-        // 7. Upsert order row (creates order even if first event is out-of-order, e.g. order.shipped)
         if (!existingOrder) {
           const initStage = transition.kind === 'stage' ? transition.stage : 'ORDERED';
           const initRank = transition.kind === 'stage' ? transition.rank : 0;
@@ -135,9 +138,9 @@ export class OrderEventsProcessor extends WorkerHost {
           `;
         }
 
-        // 8. Apply transition
+        const toEnqueue: NotificationJobData[] = [];
+
         if (transition.kind === 'terminal') {
-          // Preserve first terminal outcome if already terminal
           if (!existingOrder?.terminal_status) {
             await tx.$executeRaw`
               UPDATE orders
@@ -150,7 +153,6 @@ export class OrderEventsProcessor extends WorkerHost {
             `;
           }
         } else {
-          // Record stage timestamp fact (idempotent via PRIMARY KEY (order_id, stage))
           const insertedStage = await tx.$queryRaw<Array<{ stage: string }>>`
             INSERT INTO order_stage_events (order_id, stage, stage_rank, occurred_at, raw_event_id)
             VALUES (${orderId}, ${transition.stage}, ${transition.rank}, ${raw.occurred_at}, ${rawEventId})
@@ -158,7 +160,6 @@ export class OrderEventsProcessor extends WorkerHost {
             RETURNING stage
           `;
 
-          // Recompute derived state from all recorded facts (never regresses)
           const allFacts = await tx.$queryRaw<StageEventRow[]>`
             SELECT stage, stage_rank, occurred_at
             FROM order_stage_events
@@ -188,7 +189,6 @@ export class OrderEventsProcessor extends WorkerHost {
             WHERE id = ${orderId}
           `;
 
-          // Transactional outbox: stage newly reached -> insert pending side effects inside same tx
           if (insertedStage.length > 0) {
             const channels = STAGE_NOTIFICATION_CHANNELS[transition.stage];
             for (const channel of channels) {
@@ -197,11 +197,15 @@ export class OrderEventsProcessor extends WorkerHost {
                 VALUES (${orderId}, ${transition.stage}, ${channel}, 'pending')
                 ON CONFLICT (order_id, stage, channel) DO NOTHING
               `;
+              toEnqueue.push({
+                orderId,
+                stage: transition.stage,
+                channel: channel as NotificationChannel,
+              });
             }
           }
         }
 
-        // 9. Mark raw_event processed
         await tx.$executeRaw`
           UPDATE raw_events
           SET status = 'processed',
@@ -211,23 +215,40 @@ export class OrderEventsProcessor extends WorkerHost {
           WHERE id = ${rawEventId}
         `;
 
-        return `processed:${transition.kind === 'stage' ? transition.stage : transition.terminalStatus}`;
+        return {
+          outcome: `processed:${transition.kind === 'stage' ? transition.stage : transition.terminalStatus}`,
+          toEnqueue,
+        };
       });
 
-      return { outcome };
+      // Best-effort post-commit enqueue; OutboxSweeperService recovers if Redis is briefly unavailable
+      for (const item of txResult.toEnqueue) {
+        try {
+          await this.notificationsQueue.add('send-notification', item, {
+            jobId: `${item.orderId}_${item.stage}_${item.channel}`,
+            attempts: 5,
+            backoff: { type: 'exponential', delay: 2000 },
+            removeOnComplete: { age: 3600, count: 1000 },
+            removeOnFail: false,
+          });
+        } catch (enqueueErr) {
+          this.logger.warn(
+            `Post-commit notification enqueue failed (will be swept): ${(enqueueErr as Error).message}`,
+          );
+        }
+      }
+
+      return { outcome: txResult.outcome };
     } catch (err) {
-      // Classify permanent errors so BullMQ does not waste retries
       if (err instanceof UnknownEventMappingError || err instanceof UnrecoverableError) {
         throw err instanceof UnrecoverableError ? err : new UnrecoverableError(err.message);
       }
 
-      // PostgreSQL FK violation (e.g., unknown pharmacy_id) -> permanent
       const pgCode = (err as { code?: string; meta?: { code?: string } })?.meta?.code;
       if (pgCode === '23503' || pgCode === '22P02') {
         throw new UnrecoverableError(`Permanent DB constraint error (${pgCode}): ${(err as Error).message}`);
       }
 
-      // Everything else (connection drop, lock timeout) -> transient, BullMQ retries with backoff
       throw err;
     }
   }
