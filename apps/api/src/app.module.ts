@@ -5,6 +5,9 @@ import { AppConfigService } from './config/app-config.service';
 import { PrismaModule } from './common/prisma/prisma.module';
 import { HealthController } from './health/health.controller';
 import { WebhooksModule } from './webhooks/webhooks.module';
+import { OrdersModule } from './orders/orders.module';
+import { WorkersModule } from './workers/workers.module';
+import { EventsModule } from './events/events.module';
 
 @Module({
   imports: [
@@ -17,6 +20,9 @@ import { WebhooksModule } from './webhooks/webhooks.module';
       }),
     }),
     WebhooksModule,
+    OrdersModule,
+    WorkersModule,
+    EventsModule,
   ],
   controllers: [HealthController],
 })
